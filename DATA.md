@@ -480,6 +480,28 @@ Inputs for `analysis/zeal-inv4m-rtiger-genotype.qmd` (genotype at PZE04175660223
 Both call sets are RTIGER; they differ only in the reference variant set. See memory
 `bzea-genotype-call-sets`.
 
+## ZEAL R/qtl cross on the informative set (`data/zeal/informative_cross/`, gitignored)
+
+The QTL mapping deliverable (2026-12-15): the zealgt RTIGER ancestry read at a 0.1 cM grid of informative sites.
+
+- **Informative set** (zealgt run 2026-11-16, job 1929182): sites keyed by CHROM, POS, REF, ALT. Zx/Zv: each donor's
+  own markers, the taxon union markers whose POS, REF, ALT are in the donor's `union_alt.vcf` (run 1367152),
+  `ZEAL/informative_markers/counts/<donor>/<chr>/<donor>.<chr>.own_markers.vcf`. Zd/Zl/Zh: the taxon union markers,
+  `ZEAL/union_markers/markers/counts/<donor>/<chr>/<taxon>.<chr>.union_markers.vcf`. 881,188 distinct sites.
+- **Segments**: Zx/Zv from `ZEAL/informative_markers/ancestry/`, Zd/Zl/Zh from `ZEAL/union_markers/ancestry/`
+  (`<donor>.<chr>.segments.bed`); 95 donors, 1,749 lines.
+- **Inputs** (`scripts/zeal_informative_collect.sbatch`, hazel, writes
+  `/share/maize/frodrig4/zealhmm_jobs/informative_cross/`, copied here): `informative_sites.tsv.gz`,
+  `segments.tsv.gz`, `contigs.txt` (from `ZEAL/reference/Zm-B73-REFERENCE-NAM-5.0.fa.fai`), `pipeline_grid/`
+  (the zealgt grid and chr10 R/qtl headers, for the checks).
+- **Build** (`scripts/zeal_informative_cross.R`): the informative sites on nilHMM's bundled v5 map, greedy thinning to
+  >= 0.1 cM (as zealgt `bin/write_ancestry_grid.R`, which thins the all donor union instead): 9,525 markers. Each
+  line's segments read at the grid. Out, in `results/zeal/informative_cross/`: `zeal_informative_cross.rds` (R/qtl
+  `bcsft` BC2S3, A = B73, H = het, B = donor; `pheno` = `id, donor, taxon`; attribute `zeal` = build stamp),
+  `zeal_informative.ancestry.vcf.gz` (written from the cross), `zeal_informative.segments.bed.gz`.
+- **Shared** with the lab at `/rsstu/users/r/rrellan/BZea/ZEAL/informative_markers/cross/`.
+- Linkage mapping only. A GWAS needs a different marker set (not thinned; see memory `no-map-thinning`).
+
 ## Migration from zealtiger (plan B3)
 
 The sanity-paint sweep inputs currently read from the zealtiger working repo
