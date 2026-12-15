@@ -6,13 +6,15 @@
 # keep the first, skip all within MIN_CM), as zealgt bin/write_ancestry_grid.R does on the all-donor union. Each line's
 # segments are read at the grid; a marker between two segments is missing.
 # Cross: bcsft BC2S3 (as scripts/zeal_rqtl_scan.R), genotypes A = B73/B73 (state 0), H = het (1), B = donor/donor (2);
-# pheno = id, donor, taxon (the covariates); map in cM, marker names chr<N>_<bp> (v5).
+# pheno = id (zealgt sample_id, unique per sequenced sample), nil_id (short line id, for plots; 3 lines were sequenced in
+# two wells and share it), pedigree (the key of the phenotype files), donor, taxon (the covariates), the last three
+# looked up in zealgt meta/samples.csv (ZEALGT, default ~/repos/zealgt); map in cM, marker names chr<N>_<bp> (v5).
 #
 # In:  IN_DIR (default data/zeal/informative_cross/) from scripts/zeal_informative_collect.sbatch:
 #      informative_sites.tsv.gz, segments.tsv.gz, contigs.txt, pipeline_grid/{chr<N>.grid.tsv, chr10_rqtl_headers.csv}
 # Out: OUT_DIR (default results/zeal/informative_cross/): zeal_informative_cross.rds, zeal_informative_grid.tsv,
 #      zeal_informative.ancestry.vcf.gz (+ .tbi; written from the cross, same calls), zeal_informative.segments.bed.gz
-#      (+ .tbi; the segments the cross was read from)
+#      (+ .tbi; the segments the cross was read from, with nil_id)
 # Run: Rscript scripts/zeal_informative_cross.R 2>&1 | tee agent/zeal_informative_cross_<YYYYMMDDHHMMSS>_<PID>.log
 suppressPackageStartupMessages({
   library(data.table)
@@ -25,6 +27,7 @@ source(here("scripts/logging.R"))
 IN_DIR <- Sys.getenv("IN_DIR", here("data/zeal/informative_cross"))
 OUT_DIR <- Sys.getenv("OUT_DIR", here("results/zeal/informative_cross"))
 MIN_CM <- as.numeric(Sys.getenv("MIN_CM", "0.1"))
+ZEALGT <- Sys.getenv("ZEALGT", path.expand("~/repos/zealgt"))
 dir.create(OUT_DIR, recursive = TRUE, showWarnings = FALSE)
 
 # markers at least min_cm apart: sort by cM, keep a marker iff it lies min_cm past the last one kept
@@ -64,6 +67,15 @@ ld <- unique(seg[, .(line, donor)])
 stopifnot(!anyDuplicated(ld$line)) # a line belongs to one donor
 setorder(ld, donor, line)
 log_info("segments: %d rows, %d lines, %d donors", nrow(seg), nrow(ld), uniqueN(ld$donor))
+# short id and pedigree of each sample, from the zealgt sample sheet the genotypes were run from
+ss <- fread(file.path(ZEALGT, "meta/samples.csv"))[, .(line = sample_id, nil_id, pedigree, ss_donor = donor)]
+ld <- ss[ld, on = "line"]
+stopifnot(!anyNA(ld$nil_id), all(ld$nil_id != ""), all(ld$pedigree != ""), identical(ld$ss_donor, ld$donor))
+zealgt_commit <- system(sprintf("git -C %s log -1 --format=%%h -- meta/samples.csv", shQuote(ZEALGT)), intern = TRUE)
+log_info(
+  "ids: %d samples, %d nil_id (%d shared by two wells), zealgt meta/samples.csv at %s",
+  nrow(ld), uniqueN(ld$nil_id), sum(duplicated(ld$nil_id)), zealgt_commit
+)
 # the segment holding each marker (0-based BED start), per line
 calls <- seg[grid,
   on = .(chrom, start < pos, end >= pos), nomatch = NULL,
@@ -101,7 +113,10 @@ gen <- rbind(
   cbind(ld$line, gc)
 )
 fwrite(as.data.table(gen), file.path(tmp, "geno.csv"), col.names = FALSE, quote = FALSE)
-fwrite(data.table(id = ld$line, donor = ld$donor, taxon = sub("\\..*", "", ld$donor)), file.path(tmp, "pheno.csv"))
+fwrite(
+  data.table(id = ld$line, nil_id = ld$nil_id, pedigree = ld$pedigree, donor = ld$donor, taxon = sub("\\..*", "", ld$donor)),
+  file.path(tmp, "pheno.csv")
+)
 cross <- read.cross(
   format = "csvs", dir = tmp, genfile = "geno.csv", phefile = "pheno.csv",
   genotypes = c("A", "H", "B"), alleles = c("A", "B"), na.strings = "-",
@@ -114,7 +129,11 @@ attr(cross, "zeal") <- list(
   markers = sprintf("informative set (Zx/Zv own markers, run 2026-11-16; Zd/Zl/Zh taxon union), %d sites", nrow(sites)),
   grid = sprintf("greedy >= %.2f cM on nilHMM %s v5 map", MIN_CM, packageVersion("nilHMM")),
   genotypes = "A = B73/B73, H = het, B = donor/donor (RTIGER segments, zealgt)",
-  covariates = "pheno$donor (family), pheno$taxon"
+  covariates = "pheno$donor (family), pheno$taxon",
+  ids = sprintf(
+    "id = zealgt sample_id; nil_id (plots) and pedigree (phenotype join) from zealgt meta/samples.csv at %s",
+    zealgt_commit
+  )
 )
 saveRDS(cross, file.path(OUT_DIR, "zeal_informative_cross.rds"))
 fwrite(grid[, .(marker, chr, bp = pos, cM)], file.path(OUT_DIR, "zeal_informative_grid.tsv"), sep = "\t")
@@ -158,9 +177,11 @@ log_info("VCF: %d markers x %d lines | %s.gz", nrow(vg), length(ld$line), vcf)
 bed <- file.path(OUT_DIR, "zeal_informative.segments.bed")
 writeLines(c(
   sprintf("# zeal_build=%s; zealhmm %s; RTIGER segments (zealgt), 0-based start", stamp$built, stamp$zealhmm_commit),
-  "#chrom\tstart\tend\tline\tstate\tdonor"
+  "#chrom\tstart\tend\tline\tstate\tdonor\tnil_id"
 ), bed)
 sb <- seg[, .(chrom, start, end, line, state, donor)][, k := as.integer(sub("^chr", "", chrom))]
+sb[ld, nil_id := i.nil_id, on = "line"]
+stopifnot(!anyNA(sb$nil_id))
 setorder(sb, k, start, end, line)
 fwrite(sb[, !"k"], bed, sep = "\t", col.names = FALSE, append = TRUE, quote = FALSE)
 system2("bgzip", c("-f", bed))
