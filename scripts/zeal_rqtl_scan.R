@@ -1,9 +1,9 @@
 #!/usr/bin/env Rscript
 # =============================================================================
-# ZEAL trait scan — JOINT multi-trait R/qtl (bcsft) interval mapping on the rtiger
+# ZEAL trait scan <U+2014> JOINT multi-trait R/qtl (bcsft) interval mapping on the rtiger
 # ancestry mosaic. Every trait shares ONE cross (identical genotype = the projected
 # mosaic; only the phenotype columns differ), so calc.genoprob, scanone, and the
-# 1000x permutation null are each computed ONCE over the whole panel — the permutation
+# 1000x permutation null are each computed ONCE over the whole panel <U+2014> the permutation
 # sample is drawn once and reused across traits (the map_single_marker.R design),
 # instead of re-running the null per trait. Per-trait peak tables are then sliced out
 # and written with the same zeal_<trait>_* filenames the notebooks read.
@@ -13,7 +13,8 @@
 # the HMM expected dosage. Peaks via detect_peaks.R (get_peak_table / refine_peaks).
 #
 # Env: TRAITS (comma-sep; default the continuous SpATS-BLUE panel), NPERM (1000),
-#      NCORES, ERR_PROB (0.01), INTRO_MIN (0.05), MIN_CLASS (3)
+#      NCORES, ERR_PROB (0.01), INTRO_MIN (0.05), MIN_CLASS (3), FGEN (3; 2 codes lines as BC2S2)
+#      CROSS_RDS / CROSS_GRID / PHENO_DIR / RQ_DIR (optional: new cross, its grid, trait and output folders)
 # Out: results/sim/zeal/rqtl/  shared: zeal_rqtl_{scanone_<tag>.csv, perms_<tag>.rds};
 #      per-trait (what the notebooks read): zeal_<trait>_{scanone,perms,peaks,peaks_ci,
 #      peaks_refined}_<tag>, _cross.rds, _scanone_by_taxon.csv, _peaks_refined_by_taxon.csv
@@ -33,49 +34,93 @@ NPERM <- as.integer(Sys.getenv("NPERM", "1000"))
 INTRO_MIN <- as.numeric(Sys.getenv("INTRO_MIN", "0.05")) # per-family min fraction introgressed (HET or ALT)
 MIN_CLASS <- as.integer(Sys.getenv("MIN_CLASS", "3")) # per-family min samples in any present genotype class
 ERR_PROB <- as.numeric(Sys.getenv("ERR_PROB", "0.01")) # HMM genotyping-error rate (pre-scan error correction)
+FGEN <- as.integer(Sys.getenv("FGEN", "3")) # selfing generations in the bcsft model (3 = BC2S3; 2 = BC2S2, for pooled BC2S3 lines)
 NCORES <- as.integer(Sys.getenv("NCORES", as.character(max(1L, parallel::detectCores() - 2L))))
-OUT <- here("results/sim/zeal/rqtl")
+OUT <- here(Sys.getenv("RQ_DIR", "results/sim/zeal/rqtl"))
 dir.create(OUT, recursive = TRUE, showWarnings = FALSE)
 log_info("JOINT scan over %d traits: %s | NPERM=%d NCORES=%d", length(TRAITS), paste(TRAITS, collapse = ","), NPERM, NCORES)
 
-# ---- inputs -----------------------------------------------------------------
-mo <- readRDS(here("data/zeal/zeal_rtiger_mosaic.rds"))
-mk <- as.data.table(mo$markers)[, .(marker, chr = as.integer(chr), pos = as.integer(pos))]
-st <- mo$state
-lines <- as.data.table(mo$lines)
+# CROSS_RDS set: genotypes come from a ready-made R/qtl cross (Fausto's informative-marker
+# cross) and CROSS_GRID (marker, chr, bp, cM). Unset: RTIGER mosaic projected onto the JLM grid.
+CROSS_RDS <- Sys.getenv("CROSS_RDS", "")
+CROSS_GRID <- Sys.getenv("CROSS_GRID", file.path(dirname(CROSS_RDS), "zeal_informative_grid.tsv"))
+PHENO_DIR <- Sys.getenv("PHENO_DIR", "data/zeal")
 
-# ---- marker set + map = the TeoNAM JLM 0.1cM set (v5-renamed markers) --------
-jlm_rs <- fread(here("data/teonam/tassel/geno.hmp.txt"), select = 1L)[[1]]
-teonam_map <- fread(here("data/teonam/teonam_v5_native.tsv"))
-jlm <- teonam_map[match(jlm_rs, marker), .(marker, chr = chr_v5, pos = pos_v5, cm)][
-  !is.na(pos) & !is.na(cm)
-][order(chr, pos)]
-jlm[, marker_v2 := marker]
-jlm[, marker := sprintf("S%d_%d", chr, pos)] # self-documenting v5 id
-stopifnot(!anyDuplicated(jlm$marker))
-log_info("JLM marker set: %d markers, %d chr, TeoNAM cM range %.1f-%.1f", nrow(jlm), uniqueN(jlm$chr), min(jlm$cm), max(jlm$cm))
+if (nzchar(CROSS_RDS)) {
+  cr <- readRDS(CROSS_RDS)
+  gr <- fread(CROSS_GRID)
+  setnames(gr, tolower(names(gr)))
+  gm <- pull.geno(cr) # 1/2/3 = A/H/B
+  stopifnot(all(c("marker", "chr", "bp", "cm") %in% names(gr)), all(colnames(gm) %in% gr$marker))
+  stopifnot(all(gm %in% c(1, 2, 3, NA)))
+  gr <- gr[match(colnames(gm), marker)]
+  mk <- gr[, .(marker, chr = as.integer(sub("^chr", "", chr)), pos = as.integer(bp), cm)]
+  # cross ids are skim ids (PN##_SID####) or ZeaL-V2 plots (P####); traits are keyed by pedigree
+  id <- as.character(cr$pheno$id)
+  skim <- fread(here("data/zeal/samplesheet_3way.csv"))[!is.na(skim_id) & skim_id != "", .(id = skim_id, pedigree)]
+  v2 <- fread(here("data/zeal/zealv2_manifest.csv"))[grepl("^Z", Pedigree), .(id = paste0("P", Plot_id), pedigree = Pedigree)]
+  idmap <- unique(rbind(skim, v2))
+  stopifnot(!anyDuplicated(idmap$id))
+  ped <- ifelse(grepl("^Z[a-z][.]", id), id, idmap$pedigree[match(id, idmap$id)])
+  ped <- sub("[.]B$", "", ped)
+  if ("pedigree" %in% names(cr$pheno)) { # newer crosses carry the pedigree; must agree with the sheets
+    cp <- sub("[.]B$", "", as.character(cr$pheno$pedigree))
+    bad <- which(!is.na(ped) & !is.na(cp) & ped != cp)
+    if (length(bad)) log_warn("pedigree differs between cross and sheets for %d ids (cross used): %s", length(bad), paste(head(sprintf("%s %s/%s", id[bad], cp[bad], ped[bad]), 10), collapse = ", "))
+    ped <- ifelse(is.na(cp) | cp == "", ped, cp)
+  }
+  if (anyNA(ped)) log_warn("no pedigree for %d cross ids, dropped: %s", sum(is.na(ped)), paste(head(id[is.na(ped)], 10), collapse = ", "))
+  dup <- !is.na(ped) & duplicated(ped)
+  if (any(dup)) log_info("pedigree sequenced more than once, later library dropped: %s", paste(id[dup], collapse = ", "))
+  keep <- !is.na(ped) & !dup
+  o <- order(mk$chr, mk$cm, mk$pos)
+  mk <- mk[o]
+  mk[, marker := sprintf("S%d_%d", chr, pos)]
+  stopifnot(!anyDuplicated(mk$marker))
+  st <- unname(t(gm[keep, o, drop = FALSE])) - 1L
+  lines <- data.table(pedigree = ped[keep], taxon = as.character(cr$pheno$taxon)[keep])
+  log_info("cross %s: %d lines kept of %d, %d markers, NA=%d", basename(CROSS_RDS), nrow(lines), length(id), nrow(mk), sum(is.na(st)))
+} else {
+  # ---- inputs -----------------------------------------------------------------
+  mo <- readRDS(here("data/zeal/zeal_rtiger_mosaic.rds"))
+  mk <- as.data.table(mo$markers)[, .(marker, chr = as.integer(chr), pos = as.integer(pos))]
+  st <- mo$state
+  lines <- as.data.table(mo$lines)
 
-# ---- project the ZEAL ancestry mosaic onto the JLM positions (nearest block) ----
-nearest_idx <- function(target, sorted) {
-  j <- findInterval(target, sorted, all.inside = TRUE)
-  ifelse(abs(target - sorted[j]) <= abs(sorted[j + 1L] - target), j, j + 1L)
+  # ---- marker set + map = the TeoNAM JLM 0.1cM set (v5-renamed markers) --------
+  jlm_rs <- fread(here("data/teonam/tassel/geno.hmp.txt"), select = 1L)[[1]]
+  teonam_map <- fread(here("data/teonam/teonam_v5_native.tsv"))
+  jlm <- teonam_map[match(jlm_rs, marker), .(marker, chr = chr_v5, pos = pos_v5, cm)][
+    !is.na(pos) & !is.na(cm)
+  ][order(chr, pos)]
+  jlm[, marker_v2 := marker]
+  jlm[, marker := sprintf("S%d_%d", chr, pos)] # self-documenting v5 id
+  stopifnot(!anyDuplicated(jlm$marker))
+  log_info("JLM marker set: %d markers, %d chr, TeoNAM cM range %.1f-%.1f", nrow(jlm), uniqueN(jlm$chr), min(jlm$cm), max(jlm$cm))
+
+  # ---- project the ZEAL ancestry mosaic onto the JLM positions (nearest block) ----
+  nearest_idx <- function(target, sorted) {
+    j <- findInterval(target, sorted, all.inside = TRUE)
+    ifelse(abs(target - sorted[j]) <= abs(sorted[j + 1L] - target), j, j + 1L)
+  }
+  proj <- matrix(NA_integer_, nrow = nrow(jlm), ncol = ncol(st))
+  for (ch in sort(unique(jlm$chr))) {
+    zi <- which(mk$chr == ch)
+    zi <- zi[order(mk$pos[zi])]
+    zpos <- mk$pos[zi]
+    ji <- which(jlm$chr == ch)
+    proj[ji, ] <- st[zi[nearest_idx(jlm$pos[ji], zpos)], , drop = FALSE]
+  }
+  mk <- jlm
+  st <- proj
+  log_info("projected ZEAL mosaic onto %d JLM sites (%d lines); NA=%d", nrow(mk), ncol(st), sum(is.na(st)))
 }
-proj <- matrix(NA_integer_, nrow = nrow(jlm), ncol = ncol(st))
-for (ch in sort(unique(jlm$chr))) {
-  zi <- which(mk$chr == ch)
-  zi <- zi[order(mk$pos[zi])]
-  zpos <- mk$pos[zi]
-  ji <- which(jlm$chr == ch)
-  proj[ji, ] <- st[zi[nearest_idx(jlm$pos[ji], zpos)], , drop = FALSE]
-}
-mk <- jlm
-st <- proj
-log_info("projected ZEAL mosaic onto %d JLM sites (%d lines); NA=%d", nrow(mk), ncol(st), sum(is.na(st)))
 
 # ---- recode 0/1/2 -> A/H/B, individuals x markers ---------------------------
 G <- t(st)
-log_info("genotype fractions: A=%.3f H=%.3f B=%.3f", mean(G == 0), mean(G == 1), mean(G == 2))
+log_info("genotype fractions: A=%.3f H=%.3f B=%.3f", mean(G == 0, na.rm = TRUE), mean(G == 1, na.rm = TRUE), mean(G == 2, na.rm = TRUE))
 Gc <- matrix(c("A", "H", "B")[G + 1L], nrow = nrow(G))
+Gc[is.na(Gc)] <- "-" # R/qtl missing code
 colnames(Gc) <- mk$marker
 
 # ---- multi-trait phenotype matrix aligned to the mosaic lines ---------------
@@ -88,7 +133,7 @@ phtype <- function(tr) {
   if (is.na(p)) "blue" else p
 }
 Y <- vapply(TRAITS, function(tr) {
-  ph <- fread(here(sprintf("data/zeal/pheno_%s_%s.csv", tolower(tr), phtype(tr))))
+  ph <- fread(here(PHENO_DIR, sprintf("pheno_%s_%s.csv", tolower(tr), phtype(tr))))
   mcol <- names(ph)[tolower(names(ph)) == tolower(paste0(tr, "_mean"))][1]
   stopifnot(!is.na(mcol))
   setNames(ph[[mcol]], ph$Genotype)[lines$pedigree]
@@ -98,7 +143,7 @@ for (tr in TRAITS) log_info("  %-6s matched %d/%d lines", tr, sum(is.finite(Y[, 
 
 # ---- taxon covariate (5-family factor), aligned to lines --------------------
 ss <- fread(here("data/zeal/samplesheet_3way.csv"))[, .(pedigree, taxon)]
-taxv <- ss[match(lines$pedigree, pedigree), taxon]
+taxv <- if (nzchar(CROSS_RDS)) lines$taxon else ss[match(lines$pedigree, pedigree), taxon]
 taxv[taxv == "" | is.na(taxv)] <- NA
 tax <- factor(taxv)
 lv <- levels(tax)
@@ -122,13 +167,13 @@ log_info("wrote joint cross csv: %d ind x %d markers x %d traits", nrow(G), nrow
 # ---- build cross, one error-corrected genoprob ------------------------------
 cross <- read.cross(
   format = "csv", file = csv, genotypes = c("A", "H", "B"), alleles = c("A", "B"),
-  estimate.map = FALSE, BC.gen = 2, F.gen = 3
+  estimate.map = FALSE, BC.gen = 2, F.gen = FGEN
 )
 cross <- jittermap(cross)
 log_info("cross: %s | %d ind, %d markers, %d chr", paste(class(cross), collapse = "/"), nind(cross), totmar(cross), nchr(cross))
 cross <- calc.genoprob(cross, step = 1, error.prob = ERR_PROB, map.function = "haldane") # pre-scan HMM error correction
 
-# light cross (no bulky genoprob) for the notebooks — written to each per-trait path.
+# light cross (no bulky genoprob) for the notebooks <U+2014> written to each per-trait path.
 cross_light <- cross
 for (i in seq_along(cross_light$geno)) cross_light$geno[[i]]$prob <- NULL
 for (tr in TRAITS) saveRDS(cross_light, file.path(OUT, sprintf("zeal_%s_cross.rds", tolower(tr))))
@@ -141,7 +186,7 @@ run_joint <- function(tag, addcov) {
   one <- scanone(cross, pheno.col = pcol, method = "hk", addcovar = addcov)
   # R/qtl names the LOD column after the trait only when scanning 2+ phenotypes;
   # for a single phenotype it is always "lod". Normalize both the scan and the
-  # permutation object so the per-trait slicing below works either way — without
+  # permutation object so the per-trait slicing below works either way <U+2014> without
   # this, any single-trait run (e.g. TRAITS=PREDN_CLY) dies at one[, c(...,tr)]
   # with "undefined columns selected".
   if (np == 1L) names(one)[3] <- TRAITS[1]
