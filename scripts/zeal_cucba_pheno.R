@@ -31,11 +31,15 @@ suppressPackageStartupMessages({
   library(data.table)
   library(here)
   library(lme4)
-  library(lmerTest)
   library(emmeans)
 })
 GDL <- here("data/zeal/gdl")
-RQ <- here("results/sim/zeal/rqtl")
+# XWALK / PHENO_DIR / RQ_DIR: optional overrides (ID table, per-trait output folder,
+# wide-table output folder); defaults reproduce the original files.
+XWALK <- Sys.getenv("XWALK", "gdl_lineid_attempt.csv")
+PHENO_DIR <- Sys.getenv("PHENO_DIR", "data/zeal")
+RQ <- here(Sys.getenv("RQ_DIR", "results/sim/zeal/rqtl"))
+dir.create(here(PHENO_DIR), recursive = TRUE, showWarnings = FALSE)
 dir.create(RQ, recursive = TRUE, showWarnings = FALSE)
 num <- function(x) suppressWarnings(as.numeric(as.character(x)))
 
@@ -50,7 +54,7 @@ blue_one <- function(trait, col) {
     data = dd,
     control = lmerControl(check.nobs.vs.nlev = "ignore", check.nobs.vs.nRE = "ignore")
   ))
-  em <- as.data.table(emmeans(m, ~genotype))
+  em <- as.data.table(emmeans(m, ~genotype, lmer.df = "asymptotic"))
   cat(sprintf("  %-4s obs=%d geno=%d\n", trait, nrow(dd), uniqueN(dd$genotype)))
   data.table(origen = as.character(em$genotype), trait = trait, BLUE = em$emmean)
 }
@@ -59,7 +63,7 @@ blues <- rbindlist(list(blue_one("DTA_JAL", "FM"), blue_one("DTS_JAL", "FF"), bl
 wide <- dcast(blues, origen ~ trait, value.var = "BLUE")
 
 # attach line_id via the Genealogia crosswalk (provisional)
-xw <- fread(file.path(GDL, "gdl_lineid_attempt.csv"))
+xw <- fread(file.path(GDL, XWALK))
 xw <- unique(xw[, .(origen, line_id = line_id_from_genealogia)])
 wide <- merge(wide, xw, by = "origen", all.x = TRUE)
 fwrite(wide, file.path(RQ, "zeal_jal_flowering_blues.csv"))
@@ -74,6 +78,6 @@ agg <- ph[, .(
   DTA_JAL_mean = mean(DTA_JAL, na.rm = TRUE),
   DTS_JAL_mean = mean(DTS_JAL, na.rm = TRUE)
 ), by = .(Genotype = line_id)]
-fwrite(agg[, .(Genotype, DTA_JAL_mean)], here("data/zeal/pheno_dta_jal_blue.csv"))
-fwrite(agg[, .(Genotype, DTS_JAL_mean)], here("data/zeal/pheno_dts_jal_blue.csv"))
+fwrite(agg[, .(Genotype, DTA_JAL_mean)], here(PHENO_DIR, "pheno_dta_jal_blue.csv"))
+fwrite(agg[, .(Genotype, DTS_JAL_mean)], here(PHENO_DIR, "pheno_dts_jal_blue.csv"))
 cat("wrote pheno_dta_jal_blue.csv & pheno_dts_jal_blue.csv | lines:", nrow(agg), "\n")

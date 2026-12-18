@@ -44,13 +44,17 @@ suppressPackageStartupMessages({
   library(data.table)
   library(here)
   library(lme4)
-  library(lmerTest)
   library(emmeans)
 })
 source(here::here("scripts/logging.R"))
 emm_options(msg.interaction = FALSE)
 GDL <- here("data/zeal/gdl")
-RQ <- here("results/sim/zeal/rqtl")
+# XWALK / PHENO_DIR / RQ_DIR: optional overrides (ID table, per-trait output folder,
+# wide-table output folder); defaults reproduce the original files.
+XWALK <- Sys.getenv("XWALK", "gdl_lineid_attempt.csv")
+PHENO_DIR <- Sys.getenv("PHENO_DIR", "data/zeal")
+RQ <- here(Sys.getenv("RQ_DIR", "results/sim/zeal/rqtl"))
+dir.create(here(PHENO_DIR), recursive = TRUE, showWarnings = FALSE)
 dir.create(RQ, recursive = TRUE, showWarnings = FALSE)
 # global fit counter + timer for a running ETA across all mixed-model fits
 NFIT <- 10L + 6L # length(TWOFIELD) + length(DISEASE), for the ETA denominator
@@ -110,7 +114,7 @@ blue_twofield <- function(code, col) {
     data = dd,
     control = lmerControl(check.nobs.vs.nlev = "ignore", check.nobs.vs.nRE = "ignore")
   )))
-  em <- as.data.table(emmeans(m, ~genotype))
+  em <- as.data.table(emmeans(m, ~genotype, lmer.df = "asymptotic"))
   tick(code, col, nrow(dd), uniqueN(dd$genotype))
   data.table(origen = as.character(em$genotype), trait = code, BLUE = em$emmean)
 }
@@ -133,7 +137,7 @@ blue_singlefield <- function(code, col) {
     data = dd,
     control = lmerControl(check.nobs.vs.nlev = "ignore", check.nobs.vs.nRE = "ignore")
   )))
-  em <- as.data.table(emmeans(m, ~genotype))
+  em <- as.data.table(emmeans(m, ~genotype, lmer.df = "asymptotic"))
   tick(code, col, nrow(dd), uniqueN(dd$genotype), extra = "(LaSoledad only) ")
   data.table(origen = as.character(em$genotype), trait = code, BLUE = em$emmean)
 }
@@ -157,7 +161,7 @@ if (file.exists(flw)) {
   cat("NOTE: zeal_jal_flowering_blues.csv not found; run zeal_cucba_pheno.R for DTA_JAL/DTS_JAL\n")
 }
 
-xw <- fread(file.path(GDL, "gdl_lineid_attempt.csv"))
+xw <- fread(file.path(GDL, XWALK))
 xw <- unique(xw[, .(origen, line_id = line_id_from_genealogia)])
 wide <- merge(wide, xw, by = "origen", all.x = TRUE)
 fwrite(wide, file.path(RQ, "zeal_jal_blues.csv"))
@@ -172,7 +176,7 @@ ALL <- c(names(TWOFIELD), names(DISEASE), "INC_JAL", "SEV_JAL")
 for (code in ALL) {
   agg <- ph[!is.na(get(code)), .(m = mean(get(code), na.rm = TRUE)), by = .(Genotype = line_id)]
   setnames(agg, "m", paste0(code, "_mean"))
-  fwrite(agg, here(sprintf("data/zeal/pheno_%s_blue.csv", tolower(code))))
+  fwrite(agg, here(PHENO_DIR, sprintf("pheno_%s_blue.csv", tolower(code))))
 }
 cat(
   "wrote", length(ALL), "per-trait pheno files (data/zeal/pheno_*_jal_blue.csv) |",
